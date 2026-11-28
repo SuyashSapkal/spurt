@@ -194,6 +194,20 @@ class TestHoldMode:
 # ──── ToggleMode Tests ────
 
 
+class TestHoldModeReset:
+    def test_reset_forgets_held_key(self):
+        activate = MagicMock()
+        mode = HoldMode(
+            trigger_key=keyboard.Key.ctrl_r,
+            on_activate=activate,
+            on_deactivate=MagicMock(),
+        )
+        mode.on_key_press(keyboard.Key.ctrl_r)
+        mode.reset()  # release was missed
+        mode.on_key_press(keyboard.Key.ctrl_r)
+        assert activate.call_count == 2
+
+
 class TestToggleMode:
     """Tests for ToggleMode behavior."""
 

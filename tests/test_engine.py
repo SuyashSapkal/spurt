@@ -1,5 +1,6 @@
 """Tests for spurt.core.engine — orchestrator."""
 
+import threading
 from unittest.mock import MagicMock, patch, PropertyMock
 
 import numpy as np
@@ -49,17 +50,26 @@ class TestEngineInit:
             Engine("not a config")
 
 
+def _drain(engine):
+    """Run queued events synchronously on the test thread (no worker)."""
+    while not engine._events.empty():
+        kind, arg = engine._events.get_nowait()
+        engine._handle(kind, arg)
+
+
 class TestEngineActivate:
-    """Tests for _on_activate()."""
+    """Tests for _on_activate() → START."""
 
     def test_activate_starts_recorder(self, engine_with_mocks):
         mocks = engine_with_mocks
         mocks["engine"]._on_activate()
+        _drain(mocks["engine"])
         mocks["recorder"].start.assert_called_once()
 
-
-class TestEngineDeactivate:
-    """Tests for _on_deactivate()."""
+    def _record_then_stop(self, mocks):
+        mocks["engine"]._on_activate()
+        mocks["engine"]._on_deactivate()
+        _drain(mocks["engine"])
 
     def test_full_flow(self, engine_with_mocks):
         """Deactivate: stop recorder → transcribe → type text."""
@@ -67,7 +77,7 @@ class TestEngineDeactivate:
         mocks["recorder"].stop.return_value = np.ones(16000, dtype=np.float32)
         mocks["transcriber"].transcribe.return_value = "hello world"
 
-        mocks["engine"]._on_deactivate()
+        self._record_then_stop(mocks)
 
         mocks["recorder"].stop.assert_called_once()
         mocks["transcriber"].transcribe.assert_called_once()
@@ -78,7 +88,7 @@ class TestEngineDeactivate:
         mocks = engine_with_mocks
         mocks["recorder"].stop.return_value = np.array([], dtype=np.float32)
 
-        mocks["engine"]._on_deactivate()
+        self._record_then_stop(mocks)
 
         mocks["recorder"].stop.assert_called_once()
         mocks["transcriber"].transcribe.assert_not_called()
@@ -90,11 +100,105 @@ class TestEngineDeactivate:
         mocks["recorder"].stop.return_value = np.ones(16000, dtype=np.float32)
         mocks["transcriber"].transcribe.return_value = ""
 
-        mocks["engine"]._on_deactivate()
+        self._record_then_stop(mocks)
 
         mocks["recorder"].stop.assert_called_once()
         mocks["transcriber"].transcribe.assert_called_once()
         mocks["output"].type_text.assert_not_called()
+
+
+class TestEngineTimeout:
+    """Max-recording-time timer vs. key release races."""
+
+    def test_timeout_stops_recording(self, engine_with_mocks):
+        mocks = engine_with_mocks
+        engine = mocks["engine"]
+        mocks["recorder"].stop.return_value = np.ones(16000, dtype=np.float32)
+        mocks["transcriber"].transcribe.return_value = "hi"
+
+        engine._on_activate()
+        _drain(engine)
+        engine._on_timeout(engine._timer_gen)
+        _drain(engine)
+
+        mocks["recorder"].stop.assert_called_once()
+        mocks["output"].type_text.assert_called_once_with("hi")
+
+    def test_release_and_timeout_together_stop_once(self, engine_with_mocks):
+        """Timer fires at the same moment the key is released."""
+        mocks = engine_with_mocks
+        engine = mocks["engine"]
+        mocks["recorder"].stop.return_value = np.ones(16000, dtype=np.float32)
+        mocks["transcriber"].transcribe.return_value = "hi"
+
+        engine._on_activate()
+        _drain(engine)
+        gen = engine._timer_gen
+        engine._on_deactivate()
+        engine._on_timeout(gen)
+        _drain(engine)
+
+        mocks["recorder"].stop.assert_called_once()
+        mocks["transcriber"].transcribe.assert_called_once()
+
+class TestEngineToggle:
+    def test_press_after_timeout_starts_new_recording(self, engine_with_mocks):
+        engine = engine_with_mocks["engine"]
+        engine_with_mocks["recorder"].stop.return_value = np.array([], dtype=np.float32)
+
+        engine._on_toggle()  # press 1: start
+        _drain(engine)
+        engine._on_timeout(engine._timer_gen)  # timer ends it
+        _drain(engine)
+        engine._on_toggle()  # press 2 must start again
+        _drain(engine)
+
+        assert engine._recording
+        assert engine_with_mocks["recorder"].start.call_count == 2
+
+
+class TestEngineWorker:
+    """Real worker thread processes events off the listener thread."""
+
+    def test_worker_runs_pipeline_and_quits(self, engine_with_mocks):
+        mocks = engine_with_mocks
+        engine = mocks["engine"]
+        mocks["recorder"].stop.return_value = np.ones(16000, dtype=np.float32)
+        mocks["transcriber"].transcribe.return_value = "hello"
+        typed = threading.Event()
+        mocks["output"].type_text.side_effect = lambda t: typed.set()
+
+        engine.start()
+        engine._on_activate()
+        engine._on_deactivate()
+        assert typed.wait(2)
+        engine.stop()
+
+        assert engine._worker is None
+        mocks["transcriber"].unload.assert_called_once()
+
+    def test_worker_survives_exception(self, engine_with_mocks):
+        mocks = engine_with_mocks
+        engine = mocks["engine"]
+        mocks["recorder"].stop.return_value = np.ones(16000, dtype=np.float32)
+        calls = []
+        done = threading.Event()
+
+        def transcribe(_):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            done.set()
+            return ""
+
+        mocks["transcriber"].transcribe.side_effect = transcribe
+        engine.start()
+        for _ in range(2):
+            engine._on_activate()
+            engine._on_deactivate()
+        assert done.wait(2)
+        engine.stop()
+        assert len(calls) == 2
 
 
 class TestEngineShutdown:
