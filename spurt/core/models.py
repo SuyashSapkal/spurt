@@ -24,6 +24,10 @@ MODELS: list[ModelInfo] = [
     ModelInfo(7, "medium.en", "~1.5GB", "Slow, English-only, high accuracy"),
     ModelInfo(8, "medium", "~1.5GB", "Slow, multilingual, high accuracy"),
     ModelInfo(9, "large-v3", "~3.1GB", "Slowest, multilingual, highest accuracy"),
+    # 8-bit quantised variants: ~10-15% faster on CPU and smaller in RAM,
+    # with the same transcripts as the full models in our benchmark.
+    ModelInfo(10, "base.en-q8_0", "~82MB", "Quantised base.en, faster + lighter, English-only"),
+    ModelInfo(11, "small.en-q8_0", "~264MB", "Quantised small.en, faster + lighter, English-only"),
 ]
 
 MODELS_BY_ID: dict[int, ModelInfo] = {m.id: m for m in MODELS}
