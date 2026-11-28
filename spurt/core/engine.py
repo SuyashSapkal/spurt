@@ -43,7 +43,6 @@ class Engine:
         self._config = config
         self._transcriber = Transcriber(config)
         self._recorder = Recorder()
-        self._output = TextOutput()
         self._shutdown_event = threading.Event()
         self._max_time_timer: threading.Timer | None = None
 
@@ -57,6 +56,8 @@ class Engine:
 
         # Build key mode + listener
         trigger = deserialize_key(config.trigger_key)
+        # Paste output must not press the same Ctrl/Cmd the trigger uses.
+        self._output = TextOutput(avoid_key=trigger)
         mode = get_key_mode(
             mode_name=config.key_mode,
             trigger_key=trigger,
