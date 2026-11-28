@@ -10,15 +10,9 @@ from pynput.keyboard import Controller, Key
 
 OUTPUT_METHODS = ("auto", "paste", "type")
 
-# How long after sending Ctrl+V to restore the user's clipboard.
-#
-# This must NOT be a sleep inside type_text(): spurt calls type_text() from
-# the pynput listener callback, and on Windows pynput runs that callback on
-# the same thread as its low-level keyboard hook. Windows routes our injected
-# Ctrl+V through that hook before the target app sees it, so the keystroke is
-# held back until the callback returns. Restoring the clipboard before then
-# would make the app paste the *old* clipboard. So we return immediately and
-# restore from a timer thread once the app has had time to read it.
+# How long after sending Ctrl+V to restore the user's clipboard. The target
+# app reads the clipboard on its own schedule, so restoring right away could
+# make it paste the *old* contents. Restore later from a timer thread instead.
 _RESTORE_DELAY_SECONDS = 0.6
 
 
@@ -243,7 +237,6 @@ class TextOutput:
         self._inter_key_delay = inter_key_delay
         self._prepend_space = prepend_space
         self._has_typed_before = False
-        self._method = method
         # Paste shortcut is Cmd+V on macOS, Ctrl+V elsewhere. Use the right-hand
         # modifier when the trigger uses the generic/left one, so our injected
         # modifier isn't seen by the hotkey listener as a trigger press.

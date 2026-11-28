@@ -107,6 +107,9 @@ class KeyMode(ABC):
         """Handle a key release event."""
         ...
 
+    def reset(self) -> None:
+        """Forget key state, e.g. after a release was missed while paused."""
+
     def _matches(self, key) -> bool:
         """Check if the pressed key matches the trigger key."""
         return key == self._trigger_key
@@ -132,6 +135,9 @@ class HoldMode(KeyMode):
         if self._matches(key) and self._is_held:
             self._is_held = False
             self._on_deactivate()
+
+    def reset(self) -> None:
+        self._is_held = False
 
 
 class ToggleMode(KeyMode):
@@ -260,8 +266,3 @@ class HotkeyListener:
         if self._listener is not None:
             self._listener.stop()
             self._listener = None
-
-    @property
-    def is_running(self) -> bool:
-        """Whether the listener is currently active."""
-        return self._listener is not None and self._listener.is_alive()
