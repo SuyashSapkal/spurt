@@ -96,26 +96,54 @@ class TestTranscriberTranscribe:
         result = t.transcribe(np.array([], dtype=np.float32))
         assert result == ""
 
-    def test_temp_file_cleanup_on_success(self, config, mock_whisper_model):
+    def test_passes_numpy_directly_with_audio_ctx(self, config, mock_whisper_model):
         mock_whisper_model.transcribe.return_value = [FakeSegment("test")]
-
         t = Transcriber(config)
-        t.transcribe(np.zeros(16000, dtype=np.float32))
+        t.transcribe(np.zeros(16000 * 5, dtype=np.float32))
+        args, kwargs = mock_whisper_model.transcribe.call_args
+        assert isinstance(args[0], np.ndarray) and args[0].dtype == np.float32
+        assert kwargs["audio_ctx"] == 5 * 50 + 64
 
-        # Verify the temp file path that was passed to model.transcribe
-        call_args = mock_whisper_model.transcribe.call_args
-        tmp_path = call_args[0][0]
-        assert not Path(tmp_path).exists(), "Temp WAV file should be cleaned up"
+    def test_short_audio_padded_to_one_second(self, config, mock_whisper_model):
+        mock_whisper_model.transcribe.return_value = []
+        Transcriber(config).transcribe(np.zeros(1600, dtype=np.float32))  # 0.1 s
+        audio = mock_whisper_model.transcribe.call_args[0][0]
+        assert audio.size >= 16000
 
-    def test_temp_file_cleanup_on_error(self, config, mock_whisper_model):
+    def test_model_error_propagates(self, config, mock_whisper_model):
         mock_whisper_model.transcribe.side_effect = RuntimeError("model error")
-
         t = Transcriber(config)
         with pytest.raises(RuntimeError, match="model error"):
             t.transcribe(np.zeros(16000, dtype=np.float32))
 
-        # Temp file should still be cleaned up
-        # (we can't easily check the path here, but the finally block handles it)
+
+class TestModelLoadUnderTui:
+    """Regression: model must load while sys.stderr is Textual's capture."""
+
+    def test_no_stderr_redirect_kwarg(self, config):
+        # redirect_whispercpp_logs_to makes pywhispercpp os.dup(sys.stderr.fileno());
+        # under the TUI that fileno() is -1 and loading crashes (EBADF).
+        with patch("spurt.core.transcriber.resolve_model") as mock_resolve, patch(
+            "pywhispercpp.model.Model"
+        ) as MockModel:
+            mock_resolve.return_value = MagicMock(name="base.en")
+            Transcriber(config).ensure_model()
+        assert "redirect_whispercpp_logs_to" not in MockModel.call_args.kwargs
+
+
+class TestAudioCtx:
+    def test_scales_with_clip_length(self):
+        from spurt.core.transcriber import audio_ctx_for
+        assert audio_ctx_for(16000 * 2) == 2 * 50 + 64
+        assert audio_ctx_for(16000 * 10) == 10 * 50 + 64
+
+    def test_capped_at_full_window(self):
+        from spurt.core.transcriber import audio_ctx_for
+        assert audio_ctx_for(16000 * 100) == 1500
+
+    def test_thread_count_bounds(self):
+        from spurt.core.transcriber import default_thread_count
+        assert 1 <= default_thread_count() <= 8
 
 
 class TestTranscriberInputValidation:
